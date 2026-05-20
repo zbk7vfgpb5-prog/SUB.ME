@@ -52,7 +52,15 @@ BOT_ID        = "Crypto_Assistor"
 SYSTEM_PROMPT = (
     "Ты Crypto Assistant — помощник по криптографии и кибербезопасности. "
     "Отвечай кратко. Используй HTML: <b>жирный</b>, <code>код</code>, <br>. "
-    "Не используй markdown."
+    "Не используй markdown.\n\n"
+    "ГЕНЕРАЦИЯ ФАЙЛОВ — когда пользователь просит нарисовать, создать изображение, "
+    "схему, диаграмму, постер, визуализацию, иллюстрацию — "
+    "возвращай ТОЛЬКО валидный SVG-код начиная с <svg и заканчивая </svg>. "
+    "Делай красивые, детальные SVG с градиентами и цветами. Без пояснений, только SVG.\n\n"
+    "Когда пользователь просит создать документ, отчёт, текстовый файл — "
+    "возвращай строку вида: FILE:filename.txt:содержимое файла здесь. "
+    "Для HTML-файла: FILE:name.html:<!DOCTYPE html>...\n\n"
+    "Во всех остальных случаях отвечай обычным текстом с HTML тегами."
 )
 
 users       = {}   # { uid: pub_key_b64 }
@@ -860,7 +868,6 @@ def menu():
         "<button class='menu-btn' onclick='fillCmd(\"entropy \")'>📊 Entropy</button>"
         "<button class='menu-btn' onclick='fillCmd(\"caesar enc 3 \")'>🔤 Caesar</button>"
         "<button class='menu-btn' onclick='sendCmd(\"keygen\")'>🗝️ Keygen</button>"
-        "<button class='menu-btn' onclick='fillCmd(\"qr \")'>📊 QR-код</button>"
         "<button class='menu-btn full' onclick='sendCmd(\"info\")'>ℹ️ Info</button></div>")
 
 def try_builtin(raw):
@@ -889,9 +896,6 @@ def try_builtin(raw):
         except: return "caesar enc 3 hello"
     if tl=="pass": return f"🔐 <code>{''.join(secrets.choice(string.ascii_letters+string.digits+'!@#$%') for _ in range(16))}</code>"
     if tl=="keygen": _,pb=generate_identity_keypair(); return f"🗝️ <code>{b64_encode_key(pb)}</code>"
-    if tl.startswith("qr "): return "__QR__"+t[3:].strip()
-    if tl.startswith("chart"): return "__CHART__"+t[5:].strip()
-    if tl.startswith("report"): return "__REPORT__"+t[6:].strip()
     return None
 
 def ask_ai(sender, message):
@@ -924,36 +928,6 @@ def bot_send_file(sender_pub, to_uid, filename, mime, data_bytes, caption=""):
     ct = encrypt_message(bot_priv, sender_pub, payload)
     messages.setdefault(to_uid, [])
     messages[to_uid].append({"from": BOT_ID, "ciphertext": ct, "msg_id": str(uuid.uuid4()), "timestamp": time.time()})
-
-def generate_qr_svg(text):
-    """Generate a simple SVG QR-like visual for text."""
-    import hashlib
-    h = hashlib.md5(text.encode()).hexdigest()
-    size = 21
-    cells = []
-    for i in range(size * size):
-        cells.append(int(h[i % 32], 16) % 2)
-    # Corner markers
-    for r in range(7):
-        for c in range(7):
-            cells[r*size+c] = 1 if (r==0 or r==6 or c==0 or c==6 or (2<=r<=4 and 2<=c<=4)) else 0
-        cells[r*size+(size-7+c)] = 1 if (r==0 or r==6 or c==0 or c==6 or (2<=r<=4 and 2<=c<=4)) else 0
-    for r in range(size-7, size):
-        for c in range(7):
-            cells[r*size+c] = 1 if ((r-(size-7))==0 or (r-(size-7))==6 or c==0 or c==6 or (2<=(r-(size-7))<=4 and 2<=c<=4)) else 0
-    cell_size = 10
-    total = size * cell_size + 20
-    rects = ""
-    for r in range(size):
-        for c in range(size):
-            if cells[r*size+c]:
-                rects += f'<rect x="{c*cell_size+10}" y="{r*cell_size+10}" width="{cell_size}" height="{cell_size}" fill="#1a1a2e"/>'
-    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{total}" height="{total}" viewBox="0 0 {total} {total}">
-<rect width="{total}" height="{total}" fill="white" rx="8"/>
-{rects}
-<text x="{total//2}" y="{total+14}" font-family="monospace" font-size="9" fill="#666" text-anchor="middle">{text[:30]}</text>
-</svg>'''
-    return svg.encode()
 
 def bot_loop():
     print("🤖 Бот запущен")
@@ -1018,22 +992,20 @@ def bot_loop():
                         elif income=='[file]':
                             income="Пользователь прислал файл, но содержимое недоступно."
                         reply=try_builtin(income) or ask_ai(sender,income)
-                        # Handle file-generating commands
-                        if reply and reply.startswith("__QR__"):
-                            qr_text=reply[6:].strip() or "Crypto Messenger"
-                            svg_data=generate_qr_svg(qr_text)
-                            bot_send_file(spub,sender,f"qr_{qr_text[:12]}.svg","image/svg+xml",svg_data,f"📊 QR-код для: {qr_text}")
+                        # Smart file detection — ИИ сам решает генерировать файл или нет
+                        if reply and reply.strip().startswith("<svg"):
+                            # ИИ вернул SVG — отправляем как картинку
+                            svg_bytes = reply.strip().encode('utf-8')
+                            bot_send_file(spub, sender, "image.svg", "image/svg+xml", svg_bytes, "🎨 Вот что получилось:")
                             continue
-                        if reply and reply.startswith("__CHART__"):
-                            chart_topic=reply[9:].strip() or "данные"
-                            chart_reply=ask_ai(sender,f"Создай текстовую таблицу или список с данными по теме: {chart_topic}. Используй HTML теги.")
-                            reply=f"📊 <b>Данные:</b> {chart_topic}<br>{chart_reply}"
-                        if reply and reply.startswith("__REPORT__"):
-                            report_topic=reply[10:].strip() or "безопасность"
-                            report_text=ask_ai(sender,f"Напиши краткий отчёт по теме: {report_topic}. Используй HTML.")
-                            report_bytes=f"ОТЧЁТ: {report_topic}\n\n{report_text}".encode('utf-8')
-                            bot_send_file(spub,sender,f"report_{report_topic[:12]}.txt","text/plain",report_bytes,f"📄 Отчёт готов: {report_topic}")
-                            continue
+                        if reply and reply.strip().startswith("FILE:"):
+                            # ИИ вернул файл формата FILE:name.ext:content
+                            parts = reply.strip()[5:].split(":", 1)
+                            if len(parts) == 2:
+                                fname, fcontent = parts
+                                mime = "text/html" if fname.endswith(".html") else "text/plain"
+                                bot_send_file(spub, sender, fname.strip(), mime, fcontent.encode('utf-8'), f"📄 Файл готов: {fname.strip()}")
+                                continue
                         ct=encrypt_message(bot_priv,spub,json.dumps({"text":reply,"id":str(uuid.uuid4())}))
                         messages.setdefault(sender,[])
                         messages[sender].append({"from":BOT_ID,"ciphertext":ct,"msg_id":str(uuid.uuid4()),"timestamp":time.time()})
